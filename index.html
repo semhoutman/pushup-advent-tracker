@@ -136,6 +136,51 @@
       <div id="adventGrid" class="advent-grid"></div>
     </main>
 
+    <!-- Friend Group Leaderboard (Supabase) -->
+    <section class="leaderboard-panel" aria-label="Vriendengroep leaderboard">
+      <div class="leaderboard-header">
+        <div>
+          <h2>🏆 Vrienden Leaderboard</h2>
+          <p class="panel-subtitle" id="leaderboardStatus">
+            Koppel je naam &amp; pincode om automatisch mee te doen op het scorebord
+          </p>
+        </div>
+        <div class="leaderboard-actions">
+          <button id="refreshLeaderboardBtn" class="btn btn-ghost btn-sm" type="button">
+            Ververs
+          </button>
+        </div>
+      </div>
+
+      <form id="playerSyncForm" class="player-sync-form">
+        <input
+          id="playerNameInput"
+          type="text"
+          minlength="2"
+          maxlength="30"
+          placeholder="Jouw naam (bijv. Sem)"
+          aria-label="Jouw naam voor het leaderboard"
+        />
+        <input
+          id="playerPinInput"
+          type="password"
+          minlength="4"
+          maxlength="20"
+          inputmode="numeric"
+          placeholder="Pincode (min. 4 tekens)"
+          aria-label="Pincode om je naam te beschermen"
+        />
+        <button id="syncPlayerBtn" class="btn btn-primary btn-sm" type="submit">
+          Koppel &amp; sync
+        </button>
+        <button id="disconnectPlayerBtn" class="btn btn-ghost btn-sm" type="button" hidden>
+          Ontkoppel
+        </button>
+      </form>
+
+      <div id="leaderboardList" class="leaderboard-list"></div>
+    </section>
+
     <!-- Compact Logbook for inspecting / removing earlier entries -->
     <section class="logbook-panel" aria-label="Overzicht gelogde reps">
       <div class="logbook-header">

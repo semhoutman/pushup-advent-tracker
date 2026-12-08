@@ -25,6 +25,12 @@ const BASE_CHALLENGE = [
   { day: 24, reps: 200 },
 ];
 
+// Vul hier je Supabase Project URL en anon/publishable key in (Project Settings -> Data API / API Keys)
+const SUPABASE_CONFIG = {
+  url: "https://pqxchrnkffjzptpmoapl.supabase.co",
+  anonKey: "sb_publishable_S_QwJhARA8fJ4h8iHshH1w_n3ZGO8Ab",
+};
+
 const STORAGE_KEY = "pushup_advent_tracker_v2";
 const LEGACY_STORAGE_KEY = "pushup_advent_tracker_v1";
 
@@ -49,6 +55,10 @@ function createInitialState() {
     logDay: today,
     intensity: 1,
     entries: [],
+    player: {
+      name: "",
+      pin: "",
+    },
   };
 }
 
@@ -120,6 +130,10 @@ function loadState() {
         logDay: clampDay(parsed.logDay ?? currentDay),
         intensity: Number(parsed.intensity) || 1,
         entries: normalizeEntries(parsed.entries),
+        player: {
+          name: typeof parsed.player?.name === "string" ? parsed.player.name : "",
+          pin: typeof parsed.player?.pin === "string" ? parsed.player.pin : "",
+        },
       };
     }
 
@@ -133,6 +147,7 @@ function loadState() {
         logDay: currentDay,
         intensity,
         entries: convertLegacyDayLogsToEntries(legacy.dayLogs, intensity),
+        player: { name: "", pin: "" },
       };
     }
   } catch {
@@ -143,6 +158,15 @@ function loadState() {
 
 let state = loadState();
 let toastTimeout = null;
+let syncDebounceTimeout = null;
+
+const leaderboardState = {
+  rows: [],
+  loading: false,
+  syncing: false,
+  error: "",
+  lastSyncText: "",
+};
 
 function saveState() {
   try {
@@ -259,6 +283,8 @@ function initControls() {
   populateDayOptions(document.getElementById("currentDaySelect"), state.currentDay, false);
   populateDayOptions(document.getElementById("logDaySelect"), state.logDay, true);
   document.getElementById("intensitySelect").value = String(state.intensity);
+  document.getElementById("playerNameInput").value = state.player.name || "";
+  document.getElementById("playerPinInput").value = state.player.pin || "";
 }
 
 function renderCounters(summary) {
@@ -409,6 +435,7 @@ function renderLogbook() {
     removeBtn.addEventListener("click", () => {
       removeEntriesForDay(day);
       renderAll();
+      schedulePlayerSync();
       showToast(`Reps van ${day} dec verwijderd`);
     });
     chip.appendChild(removeBtn);
@@ -417,11 +444,225 @@ function renderLogbook() {
   });
 }
 
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function isSupabaseConfigured() {
+  return Boolean(SUPABASE_CONFIG.url.trim() && SUPABASE_CONFIG.anonKey.trim());
+}
+
+async function supabaseRpc(fnName, payload) {
+  const baseUrl = SUPABASE_CONFIG.url.trim().replace(/\/rest\/v1\/?$/i, "").replace(/\/+$/, "");
+  const anonKey = SUPABASE_CONFIG.anonKey.trim();
+  const headers = {
+    apikey: anonKey,
+    "Content-Type": "application/json",
+  };
+  if (anonKey.startsWith("eyJ")) {
+    headers.Authorization = `Bearer ${anonKey}`;
+  }
+  const res = await fetch(`${baseUrl}/rest/v1/rpc/${fnName}`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(payload ?? {}),
+  });
+
+  const text = await res.text();
+  let data = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = null;
+    }
+  }
+  if (!res.ok) {
+    throw new Error(data?.message || `Supabase fout (${res.status})`);
+  }
+  return data;
+}
+
+async function fetchLeaderboard() {
+  if (!isSupabaseConfigured()) {
+    leaderboardState.rows = [];
+    leaderboardState.error = "";
+    renderLeaderboard();
+    return;
+  }
+
+  leaderboardState.loading = true;
+  leaderboardState.error = "";
+  renderLeaderboard();
+
+  try {
+    const rows = await supabaseRpc("get_pushup_leaderboard", {});
+    leaderboardState.rows = Array.isArray(rows) ? rows : [];
+  } catch (err) {
+    leaderboardState.error = err.message || "Kon leaderboard niet laden.";
+  } finally {
+    leaderboardState.loading = false;
+    renderLeaderboard();
+  }
+}
+
+async function syncPlayerScore(manual = false) {
+  if (!isSupabaseConfigured()) {
+    if (manual) {
+      showToast("Vul eerst je Supabase URL & anon key in app.js in.");
+    }
+    return;
+  }
+
+  const name = state.player.name.trim();
+  const pin = state.player.pin.trim();
+  if (name.length < 2 || pin.length < 4) {
+    if (manual) {
+      showToast("Vul een naam (min. 2 tekens) en pincode (min. 4 tekens) in.");
+    }
+    return;
+  }
+
+  const summary = computeAdventState();
+  leaderboardState.syncing = true;
+  leaderboardState.error = "";
+  renderLeaderboard();
+
+  try {
+    await supabaseRpc("upsert_pushup_score", {
+      p_name: name,
+      p_pin: pin,
+      p_total_reps: summary.totalReps,
+      p_today_reps: summary.todayReps,
+      p_open_doors: summary.openDoorsCount,
+      p_intensity: state.intensity,
+      p_last_day: state.currentDay,
+    });
+    leaderboardState.lastSyncText = `Gesynchroniseerd als ${name} (${formatNumber(summary.totalReps)} reps)`;
+    if (manual) {
+      showToast(`Score gesynchroniseerd voor ${name}!`);
+    }
+    await fetchLeaderboard();
+  } catch (err) {
+    leaderboardState.error = err.message || "Synchroniseren mislukt.";
+    if (manual) {
+      showToast(leaderboardState.error);
+    }
+    renderLeaderboard();
+  } finally {
+    leaderboardState.syncing = false;
+    renderLeaderboard();
+  }
+}
+
+function schedulePlayerSync() {
+  if (!isSupabaseConfigured()) return;
+  if (state.player.name.trim().length < 2 || state.player.pin.trim().length < 4) return;
+  if (syncDebounceTimeout) clearTimeout(syncDebounceTimeout);
+  syncDebounceTimeout = setTimeout(() => {
+    syncPlayerScore(false);
+  }, 350);
+}
+
+function renderLeaderboard() {
+  const statusEl = document.getElementById("leaderboardStatus");
+  const listEl = document.getElementById("leaderboardList");
+  const refreshBtn = document.getElementById("refreshLeaderboardBtn");
+  const syncBtn = document.getElementById("syncPlayerBtn");
+  const disconnectBtn = document.getElementById("disconnectPlayerBtn");
+  const configured = isSupabaseConfigured();
+  const hasPlayer = state.player.name.trim().length >= 2 && state.player.pin.trim().length >= 4;
+
+  refreshBtn.disabled = !configured || leaderboardState.loading;
+  syncBtn.disabled = !configured || leaderboardState.syncing;
+  syncBtn.textContent = leaderboardState.syncing
+    ? "Bezig..."
+    : hasPlayer
+    ? "Sync nu"
+    : "Koppel & sync";
+  disconnectBtn.hidden = !hasPlayer;
+
+  if (!configured) {
+    statusEl.textContent = "Nog niet gekoppeld — vul SUPABASE_CONFIG in app.js in en voer supabase-setup.sql uit";
+    listEl.innerHTML = `<div class="leaderboard-empty">Zodra je Supabase URL en anon key in <code>app.js</code> staan, verschijnt hier het live scorebord van je vriendengroep.</div>`;
+    return;
+  }
+
+  if (leaderboardState.error) {
+    statusEl.textContent = `Fout: ${leaderboardState.error}`;
+  } else if (leaderboardState.lastSyncText) {
+    statusEl.textContent = leaderboardState.lastSyncText;
+  } else if (hasPlayer) {
+    statusEl.textContent = `Gekoppeld als ${state.player.name.trim()} • Automatische sync staat aan`;
+  } else {
+    statusEl.textContent = "Koppel je naam & pincode om automatisch mee te doen op het scorebord";
+  }
+
+  listEl.innerHTML = "";
+  if (leaderboardState.loading && leaderboardState.rows.length === 0) {
+    listEl.innerHTML = `<div class="leaderboard-empty">Leaderboard laden...</div>`;
+    return;
+  }
+
+  if (leaderboardState.rows.length === 0) {
+    listEl.innerHTML = `<div class="leaderboard-empty">Nog geen deelnemers op het scorebord — koppel je naam hierboven als eerste!</div>`;
+    return;
+  }
+
+  const myNameKey = state.player.name.trim().toLowerCase();
+  leaderboardState.rows.forEach((row, index) => {
+    const rank = index + 1;
+    const isMe = myNameKey && String(row.player_name || "").trim().toLowerCase() === myNameKey;
+    const rowEl = document.createElement("div");
+    rowEl.className = `leaderboard-row${isMe ? " is-me" : ""}`;
+
+    const topClass = rank <= 3 ? ` top-${rank}` : "";
+    const todayDisplay =
+      Number(row.last_day) === state.currentDay
+        ? `${formatNumber(row.today_reps)} reps`
+        : `Laatste: ${row.last_day} dec`;
+    const intensityNum = Number(row.intensity) || 1;
+    const intensityBadge =
+      intensityNum !== 1
+        ? `<span class="lb-badge intensity">${String(intensityNum).replace(".", ",")}&times;</span>`
+        : "";
+    const meBadge = isMe ? `<span class="lb-badge">Jij</span>` : "";
+
+    rowEl.innerHTML = `
+      <div class="lb-rank${topClass}">${rank}</div>
+      <div class="lb-name-wrap">
+        <span class="lb-name">${escapeHtml(row.player_name)}</span>
+        ${meBadge}
+        ${intensityBadge}
+      </div>
+      <div class="lb-stat lb-today">
+        <strong>${todayDisplay}</strong>
+        <span>Vandaag</span>
+      </div>
+      <div class="lb-stat lb-doors">
+        <strong>${row.open_doors} / 24</strong>
+        <span>Deurtjes</span>
+      </div>
+      <div class="lb-stat">
+        <strong>${formatNumber(row.total_reps)} reps</strong>
+        <span>Totaal</span>
+      </div>
+    `;
+    listEl.appendChild(rowEl);
+  });
+}
+
 function renderAll() {
   const summary = computeAdventState();
   renderCounters(summary);
   renderAdventCalendar(summary);
   renderLogbook();
+  renderLeaderboard();
 }
 
 // --- Events ---
@@ -433,6 +674,7 @@ function bindEvents() {
     saveState();
     populateDayOptions(document.getElementById("logDaySelect"), state.logDay, true);
     renderAll();
+    schedulePlayerSync();
   });
 
   document.getElementById("logDaySelect").addEventListener("change", (e) => {
@@ -444,6 +686,7 @@ function bindEvents() {
     state.intensity = Number(e.target.value) || 1;
     saveState();
     renderAll();
+    schedulePlayerSync();
     showToast(`Niveau aangepast naar ${e.target.selectedOptions[0].textContent}`);
   });
 
@@ -452,6 +695,7 @@ function bindEvents() {
       const reps = Number(btn.dataset.addReps);
       addReps(reps, state.logDay);
       renderAll();
+      schedulePlayerSync();
       showToast(`+${formatNumber(reps)} reps toegevoegd (${state.logDay} dec)`);
     });
   });
@@ -464,6 +708,7 @@ function bindEvents() {
     addReps(reps, state.logDay);
     input.value = "";
     renderAll();
+    schedulePlayerSync();
     showToast(`+${formatNumber(reps)} reps toegevoegd (${state.logDay} dec)`);
   });
 
@@ -471,6 +716,7 @@ function bindEvents() {
     const removed = undoLastEntry();
     if (!removed) return;
     renderAll();
+    schedulePlayerSync();
     showToast(`-${formatNumber(removed.reps)} reps (${removed.day} dec) ongedaan gemaakt`);
   });
 
@@ -481,11 +727,40 @@ function bindEvents() {
     state.entries = [];
     saveState();
     renderAll();
+    schedulePlayerSync();
     showToast("Alle gelogde reps gewist.");
   });
 
+  document.getElementById("playerSyncForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    state.player.name = document.getElementById("playerNameInput").value.trim();
+    state.player.pin = document.getElementById("playerPinInput").value.trim();
+    saveState();
+    syncPlayerScore(true);
+  });
+
+  document.getElementById("disconnectPlayerBtn").addEventListener("click", () => {
+    state.player = { name: "", pin: "" };
+    leaderboardState.lastSyncText = "";
+    leaderboardState.error = "";
+    saveState();
+    initControls();
+    renderLeaderboard();
+    showToast("Leaderboard-koppeling gewist op dit apparaat.");
+  });
+
+  document.getElementById("refreshLeaderboardBtn").addEventListener("click", () => {
+    fetchLeaderboard();
+  });
+
   document.getElementById("exportBtn").addEventListener("click", () => {
-    const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
+    const exportPayload = {
+      currentDay: state.currentDay,
+      logDay: state.logDay,
+      intensity: state.intensity,
+      entries: state.entries,
+    };
+    const blob = new Blob([JSON.stringify(exportPayload, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -525,10 +800,12 @@ function bindEvents() {
           logDay: clampDay(imported.logDay ?? currentDay),
           intensity,
           entries,
+          player: state.player,
         };
         saveState();
         initControls();
         renderAll();
+        schedulePlayerSync();
         showToast("Backup hersteld!");
       } catch {
         showToast("Kon backup-bestand niet lezen.");
@@ -543,6 +820,8 @@ function bindEvents() {
       return;
     }
     state = createInitialState();
+    leaderboardState.lastSyncText = "";
+    leaderboardState.error = "";
     saveState();
     initControls();
     renderAll();
@@ -554,3 +833,4 @@ function bindEvents() {
 initControls();
 bindEvents();
 renderAll();
+fetchLeaderboard();
