@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Push-Up Advent Kalender</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-badge" aria-hidden="true">🎄</div>
+        <div>
+          <h1>Push-Up Advent Kalender</h1>
+          <p class="subtitle">24 deurtjes &bull; Log je reps per dag en open de kalender op volgorde</p>
+        </div>
+      </div>
+
+      <div class="topbar-controls">
+        <label class="control-pill" title="Stel in welke dag van december het vandaag is">
+          <span>Vandaag</span>
+          <select id="currentDaySelect" aria-label="Huidige dag in december"></select>
+        </label>
+
+        <label class="control-pill" title="Pas alle dagdoelen aan naar jouw niveau">
+          <span>Niveau</span>
+          <select id="intensitySelect" aria-label="Intensiteit">
+            <option value="0.5">Licht (0,5&times;)</option>
+            <option value="1" selected>Standaard (1&times;)</option>
+            <option value="1.5">Zwaar (1,5&times;)</option>
+            <option value="2">Beast (2&times;)</option>
+          </select>
+        </label>
+
+        <button id="exportBtn" class="btn btn-ghost" type="button" title="Download backup als JSON">
+          Exporteer
+        </button>
+        <button id="importBtn" class="btn btn-ghost" type="button" title="Herstel backup vanuit JSON">
+          Importeer
+        </button>
+        <input id="importFileInput" type="file" accept="application/json" hidden />
+        <button id="resetBtn" class="btn btn-danger-ghost" type="button" title="Wis alle gelogde reps">
+          Reset
+        </button>
+      </div>
+    </header>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+    <!-- Top Counters: Daily Rep Counter & Behind Counter -->
+    <section class="counters-grid" aria-label="Dagelijkse rep counter en achterstand">
+      <article class="counter-card rep-counter-card">
+        <div class="counter-head">
+          <div>
+            <span class="eyebrow" id="dailyCounterEyebrow">Dagelijkse rep counter &bull; 8 december</span>
+            <div class="counter-big">
+              <span id="todayRepsValue">0</span>
+              <span class="counter-unit">reps vandaag</span>
+            </div>
+          </div>
+          <div class="log-date-picker">
+            <label for="logDaySelect">Datum</label>
+            <select id="logDaySelect" aria-label="Datum voor rep-invoer"></select>
+          </div>
+        </div>
+
+        <div class="quick-rep-row" aria-label="Snel reps toevoegen">
+          <button class="rep-btn" data-add-reps="5" type="button">+5</button>
+          <button class="rep-btn" data-add-reps="10" type="button">+10</button>
+          <button class="rep-btn" data-add-reps="15" type="button">+15</button>
+          <button class="rep-btn" data-add-reps="20" type="button">+20</button>
+          <button class="rep-btn" data-add-reps="25" type="button">+25</button>
+          <button class="rep-btn" data-add-reps="50" type="button">+50</button>
+        </div>
+
+        <form id="customRepForm" class="custom-rep-form">
+          <input
+            id="customRepInput"
+            type="number"
+            min="1"
+            max="2000"
+            placeholder="Ander aantal reps (bijv. 35)"
+            aria-label="Aantal reps toevoegen"
+          />
+          <button class="btn btn-primary" type="submit">Voeg reps toe</button>
+          <button id="undoBtn" class="btn btn-ghost" type="button" title="Maak laatst toegevoegde invoer ongedaan">
+            Ongedaan
+          </button>
+        </form>
+      </article>
+
+      <article class="counter-card behind-counter-card" id="behindCard">
+        <div class="counter-head">
+          <div>
+            <span class="eyebrow" id="behindEyebrow">Achterstand t/m 8 december</span>
+            <div class="counter-big" id="behindBigValue">0 reps</div>
+          </div>
+          <div class="doors-pill" id="doorsOpenPill">0 / 24 open</div>
+        </div>
+
+        <p class="behind-detail" id="behindDetail">
+          Verwacht t/m vandaag: 0 reps &bull; Totaal gedaan: 0 reps
+        </p>
+
+        <div class="challenge-progress-box">
+          <div class="challenge-progress-labels">
+            <span id="totalProgressText">0 / 1.150 reps totaal</span>
+            <span id="totalProgressPct">0%</span>
+          </div>
+          <div class="progress-track" aria-hidden="true">
+            <div class="progress-target-marker" id="targetMarker" title="Verwacht t/m vandaag"></div>
+            <div class="progress-fill" id="totalProgressFill"></div>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <!-- Main 24-Door Advent Calendar -->
+    <main class="calendar-panel">
+      <div class="calendar-header">
+        <div>
+          <h2>Advent Kalender (1 &ndash; 24 december)</h2>
+          <p class="panel-subtitle">
+            Elke rep die je toevoegt vult het eerstvolgende gesloten deurtje. Haal je reps in, dan krijgen eerdere dagen vanzelf een vinkje.
+          </p>
+        </div>
+        <div class="calendar-legend" aria-hidden="true">
+          <span><i class="legend-swatch open"></i> Geopend</span>
+          <span><i class="legend-swatch today"></i> Vandaag</span>
+          <span><i class="legend-swatch behind"></i> In te halen</span>
+          <span><i class="legend-swatch locked"></i> Komend</span>
+        </div>
+      </div>
+
+      <div id="adventGrid" class="advent-grid"></div>
+    </main>
+
+    <!-- Compact Logbook for inspecting / removing earlier entries -->
+    <section class="logbook-panel" aria-label="Overzicht gelogde reps">
+      <div class="logbook-header">
+        <div>
+          <h3>Gelogde reps</h3>
+          <p class="panel-subtitle" id="logbookSubtitle">Overzicht per dag — klik op &times; om een invoer te verwijderen</p>
+        </div>
+        <button id="clearAllLogsBtn" class="link-btn" type="button">Alles wissen</button>
+      </div>
+      <div id="logbookList" class="logbook-list"></div>
+    </section>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
