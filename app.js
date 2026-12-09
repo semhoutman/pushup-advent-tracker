@@ -53,6 +53,7 @@ function createInitialState() {
   return {
     currentDay: today,
     logDay: today,
+    lastRealDay: today,
     intensity: 1,
     entries: [],
     player: {
@@ -120,14 +121,19 @@ function normalizeEntries(rawEntries) {
 
 function loadState() {
   const fallback = createInitialState();
+  const realToday = detectDefaultDecemberDay();
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      const currentDay = clampDay(parsed.currentDay ?? fallback.currentDay);
+      const savedRealDay = parsed.lastRealDay != null ? clampDay(parsed.lastRealDay) : null;
+      const isNewDay = savedRealDay !== realToday;
+      const currentDay = isNewDay ? realToday : clampDay(parsed.currentDay ?? realToday);
+      const logDay = isNewDay ? realToday : clampDay(parsed.logDay ?? currentDay);
       return {
         currentDay,
-        logDay: clampDay(parsed.logDay ?? currentDay),
+        logDay,
+        lastRealDay: realToday,
         intensity: Number(parsed.intensity) || 1,
         entries: normalizeEntries(parsed.entries),
         player: {
@@ -140,11 +146,11 @@ function loadState() {
     const legacyRaw = localStorage.getItem(LEGACY_STORAGE_KEY);
     if (legacyRaw) {
       const legacy = JSON.parse(legacyRaw);
-      const currentDay = clampDay(legacy.currentDay ?? fallback.currentDay);
       const intensity = Number(legacy.intensity) || 1;
       return {
-        currentDay,
-        logDay: currentDay,
+        currentDay: realToday,
+        logDay: realToday,
+        lastRealDay: realToday,
         intensity,
         entries: convertLegacyDayLogsToEntries(legacy.dayLogs, intensity),
         player: { name: "", pin: "" },
@@ -798,6 +804,7 @@ function bindEvents() {
         state = {
           currentDay,
           logDay: clampDay(imported.logDay ?? currentDay),
+          lastRealDay: detectDefaultDecemberDay(),
           intensity,
           entries,
           player: state.player,
@@ -829,8 +836,31 @@ function bindEvents() {
   });
 }
 
+function syncDateIfNewDay() {
+  const realToday = detectDefaultDecemberDay();
+  if (state.lastRealDay === realToday) return false;
+  state.lastRealDay = realToday;
+  state.currentDay = realToday;
+  state.logDay = realToday;
+  saveState();
+  initControls();
+  renderAll();
+  return true;
+}
+
 // Init
+saveState();
 initControls();
 bindEvents();
 renderAll();
 fetchLeaderboard();
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") {
+    syncDateIfNewDay();
+  }
+});
+window.addEventListener("focus", () => {
+  syncDateIfNewDay();
+});
+setInterval(syncDateIfNewDay, 60000);
